@@ -1,0 +1,1192 @@
+<!--
+=========================================================================
+  Meraki Template Comparator - Frontend (Single Page)
+=========================================================================
+
+  PURPOSE
+  -------
+  Single-page UI built with Bootstrap 5 that:
+    1. Lets the user pick an organization and a "main" wireless template.
+    2. Triggers a comparison job on the backend and displays live progress.
+    3. Renders a summary table of differences across all other templates.
+    4. Provides a detail panel with tabs for each comparison category.
+    5. Offers smart row-level diff highlighting for list-of-objects diffs.
+    6. Allows the user to IGNORE specific JSON paths to suppress false
+       positives (e.g. radiusServers[*].id which differs across templates
+       but doesn't represent meaningful configuration drift).
+
+  EXTENDING THE UI (How to add a new comparison category)
+  --------------------------------------------------------
+  Suppose the backend now returns a new key "splash_diffs" per report.
+
+    1. Add a new column header in the summary table (<thead>):
+         <th>Splash</th>
+
+    2. Inside renderResults() add a `<td>${cellBadge(r.splash_diffs)}</td>`
+       to the row HTML.
+
+    3. Add a new tab in the detail panel:
+         <li class="nav-item"><a class="nav-link" data-bs-toggle="tab"
+              href="#tab-splash">Splash</a></li>
+       and a matching <div id="tab-splash" class="tab-pane fade"></div>
+
+    4. In showDetail(), add:
+         document.getElementById('tab-splash').innerHTML =
+             formatDiffs(r.splash_diffs, 'splash');
+
+    5. (Optional) Add the new field to the Overview table & to the diffCount() helper.
+
+  IGNORE LIST
+  -----------
+  The user can mark any diff "path" (e.g. radiusServers[0].id) as ignored
+  via the floating "Ignored fields" button. The list is kept in
+  localStorage and sent to the backend on every comparison run, so the
+  ignored fields are skipped during diff calculation.
+
+=========================================================================
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Meraki Template Comparator</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+<link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css" rel="stylesheet">
+<style>
+  /* ---------- Layout ---------- */
+  body { background: #f4f6f9; font-family: 'Segoe UI', sans-serif; }
+  .navbar-brand { font-weight: 600; }
+  .config-card { background:#fff; border-radius:10px; padding:20px;
+                 box-shadow:0 2px 6px rgba(0,0,0,0.05); margin-bottom:20px; }
+
+  /* ---------- Summary table row colors ---------- */
+  .badge-match  { background:#d1f7d6; color:#0f5132; }
+  .badge-diff   { background:#f8d7da; color:#842029; }
+  .badge-partial{ background:#fff3cd; color:#664d03; }
+  tr.row-match   { background:#f0fbf2 !important; }
+  tr.row-diff    { background:#fdecea !important; }
+  tr.row-partial { background:#fff8e1 !important; }
+  tr.row-clickable { cursor:pointer; }
+
+  /* ---------- Filters / stats ---------- */
+  .nav-tabs .nav-link.active { font-weight:600; }
+  .stat-pill   { background:#e9ecef; padding:4px 10px; border-radius:12px;
+                 font-size:12px; margin-right:6px; }
+  .filter-bar  { position:sticky; top:0; background:#f4f6f9; padding:10px 0; z-index:10; }
+
+  /* ---------- Diff cards ---------- */
+  .diff-card    { border:1px solid #e3e6ea; border-radius:8px; margin-bottom:16px; background:#fff; }
+  .diff-header  { background:#f1f3f5; padding:8px 12px; font-weight:600;
+                  border-bottom:1px solid #e3e6ea; border-radius:8px 8px 0 0;
+                  display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .diff-body    { padding:12px; }
+  .diff-side    { padding:8px; border-radius:6px; }
+  .diff-side.main  { background:#eef6ff; border-left:4px solid #0d6efd; }
+  .diff-side.other { background:#fff5f5; border-left:4px solid #dc3545; }
+  .diff-label   { font-size:11px; text-transform:uppercase; font-weight:bold;
+                  letter-spacing:0.5px; color:#6c757d; margin-bottom:4px; }
+  .json-block   { background:#0d1117; color:#c9d1d9; padding:10px; border-radius:6px;
+                  font-family:'Consolas','Monaco',monospace; font-size:12px; white-space:pre-wrap;
+                  max-height:300px; overflow:auto; }
+
+  /* ---------- Unified diff table for list-of-objects ---------- */
+  .diff-table { font-size:12px; width:100%; }
+  .diff-table th { background:#f8f9fa; font-size:11px; text-transform:uppercase;
+                   position:sticky; top:0; z-index:1; }
+  .diff-table td, .diff-table th { vertical-align:middle; padding:4px 8px; border:1px solid #dee2e6; }
+  .diff-table .col-status { width:90px; text-align:center; font-weight:600; }
+  .diff-table .col-side   { width:70px; text-align:center; font-weight:600; }
+  tr.r-added    td { background:#d4edda !important; }   /* green: added */
+  tr.r-removed  td { background:#f8d7da !important; }   /* red:   removed */
+  tr.r-modified td { background:#fff3cd !important; }   /* yellow: modified */
+  tr.r-unchanged td { background:#fff !important; color:#6c757d; }
+  td.cell-changed { background:#ffe69c !important; font-weight:600;
+                    box-shadow: inset 0 0 0 2px #f0ad4e; }
+  td.cell-empty   { color:#adb5bd; font-style:italic; }
+  td.cell-ignored { background:#e9ecef !important; color:#6c757d; font-style:italic; }
+  .legend-pill { display:inline-block; padding:2px 8px; border-radius:10px; font-size:11px;
+                 margin-right:6px; font-weight:600; }
+  .legend-added    { background:#d4edda; color:#155724; }
+  .legend-removed  { background:#f8d7da; color:#721c24; }
+  .legend-modified { background:#fff3cd; color:#856404; }
+  .legend-unchanged{ background:#e2e3e5; color:#383d41; }
+  .legend-ignored  { background:#cfd8dc; color:#37474f; }
+
+  /* ---------- Loader / progress ---------- */
+  .spinner-overlay { position:fixed; inset:0; background:rgba(255,255,255,0.85); z-index:1050;
+                     display:none; align-items:center; justify-content:center; flex-direction:column; }
+  .spinner-overlay.show { display:flex; }
+  .progress-thin { height:10px; }
+
+  /* ---------- Field exclusion (Ignore list) UI ---------- */
+  .ignore-panel {
+    position: fixed; right:0; top:0; height:100%; width:400px;
+    background:#fff; border-left:1px solid #dee2e6;
+    box-shadow:-4px 0 12px rgba(0,0,0,0.10);
+    z-index:1045; transform:translateX(100%); transition:transform .25s ease;
+    display:flex; flex-direction:column;
+  }
+  .ignore-panel.open { transform: translateX(0); }
+  .ignore-panel header { padding:14px 16px; background:#212529; color:#fff;
+                         display:flex; justify-content:space-between; align-items:center; }
+  .ignore-panel .body { padding:14px; overflow:auto; flex:1; }
+  .ignore-panel footer { padding:10px; border-top:1px solid #dee2e6;
+                         display:flex; gap:6px; flex-wrap:wrap; background:#f8f9fa; }
+  .ignore-item { display:flex; align-items:center; gap:6px;
+                 background:#f1f3f5; border-radius:6px; padding:6px 10px;
+                 margin-bottom:6px; font-family:'Consolas','Monaco',monospace;
+                 font-size:12px; word-break:break-all; }
+  .ignore-item button { border:none; background:transparent; color:#dc3545;
+                        cursor:pointer; padding:0 4px; font-size:14px; }
+  .ignore-item button:hover { color:#a71d2a; }
+  .btn-ignore-field {
+    border:1px solid #ffc107; background:#fff8e1; color:#856404;
+    cursor:pointer; font-size:11px; padding:2px 8px; border-radius:4px;
+    font-weight:600; white-space:nowrap;
+  }
+  .btn-ignore-field:hover { background:#ffe69c; color:#664d03; }
+  .float-ignore-btn {
+    position: fixed; right:20px; bottom:20px; z-index:1030;
+    border-radius:50px; padding:10px 18px; font-weight:600;
+    box-shadow:0 4px 12px rgba(0,0,0,.18);
+  }
+  .path-display { font-family:'Consolas','Monaco',monospace;
+                  font-size:13px; color:#0d6efd; word-break:break-all; }
+</style>
+</head>
+<body>
+
+<!-- ============================ NAVBAR ============================ -->
+<nav class="navbar navbar-dark bg-primary">
+  <div class="container-fluid">
+    <span class="navbar-brand mb-0 h1">
+      <i class="bi bi-broadcast-pin"></i> Meraki Template Comparator
+    </span>
+    <span class="text-light small" id="statusBar">Ready</span>
+  </div>
+</nav>
+
+<div class="container-fluid mt-3">
+
+  <!-- ============================ CONFIG ============================ -->
+  <!-- Step 1: pick org, Step 2: pick main template, Step 3: run -->
+  <div class="config-card">
+    <div class="row g-3 align-items-end">
+      <div class="col-md-4">
+        <label class="form-label fw-bold">1. Organization</label>
+        <select id="orgSelect" class="form-select"><option value="">Loading...</option></select>
+      </div>
+      <div class="col-md-4">
+        <label class="form-label fw-bold">2. Main Template (baseline)</label>
+        <select id="tplSelect" class="form-select" disabled>
+          <option value="">Select an organization first</option>
+        </select>
+      </div>
+      <div class="col-md-4">
+        <button id="runBtn" class="btn btn-success w-100" disabled>
+          <i class="bi bi-play-fill"></i> Run Comparison
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================= LIVE PROGRESS ========================= -->
+  <!-- Updated via Server-Sent Events while the backend works. -->
+  <div class="config-card" id="progressPanel" style="display:none;">
+    <h6 class="mb-2"><i class="bi bi-hourglass-split"></i> Comparison Progress</h6>
+    <div class="progress progress-thin mb-2">
+      <div class="progress-bar progress-bar-striped progress-bar-animated bg-info"
+           id="progressBar" role="progressbar" style="width:0%"></div>
+    </div>
+    <div class="d-flex justify-content-between">
+      <span id="progressLabel">Initializing...</span>
+      <span id="progressCount" class="text-muted">0 / 0</span>
+    </div>
+    <small class="text-muted" id="currentItem"></small>
+  </div>
+
+  <!-- ============================ RESULTS ============================ -->
+  <div id="resultsPanel" style="display:none;">
+
+    <!-- ------------------ Filter / search bar ------------------ -->
+    <div class="config-card filter-bar">
+      <div class="row g-2 align-items-center">
+        <div class="col-md-3">
+          <input type="text" id="searchInput" class="form-control"
+                 placeholder="🔍 Search template / SSID...">
+        </div>
+        <div class="col-md-9">
+          <!-- "Hide inactive matching" is ON by default to focus on active SSIDs. -->
+          <div class="form-check form-check-inline">
+            <input class="form-check-input" type="checkbox" id="hideInactiveMatch" checked>
+            <label class="form-check-label" for="hideInactiveMatch">
+              <strong>Hide inactive SSIDs matching master</strong>
+            </label>
+          </div>
+          <div class="form-check form-check-inline">
+            <input class="form-check-input" type="checkbox" id="onlyDiffs">
+            <label class="form-check-label" for="onlyDiffs">Only differences</label>
+          </div>
+          <div class="form-check form-check-inline">
+            <input class="form-check-input" type="checkbox" id="hideMissing">
+            <label class="form-check-label" for="hideMissing">Hide MISSING IN OTHER</label>
+          </div>
+          <button class="btn btn-sm btn-outline-secondary ms-2" onclick="exportData('csv')">
+            <i class="bi bi-file-earmark-spreadsheet"></i> CSV
+          </button>
+          <button class="btn btn-sm btn-outline-secondary" onclick="exportData('json')">
+            <i class="bi bi-file-earmark-code"></i> JSON
+          </button>
+        </div>
+      </div>
+      <!-- Live counters: total / match / partial / mismatch / hidden -->
+      <div class="mt-2" id="statsRow"></div>
+    </div>
+
+    <!-- ------------------ Summary table ------------------ -->
+    <!--
+       NOTE: When adding a new category, append a new <th> here AND a
+       matching <td> in the renderResults() row HTML further below.
+    -->
+    <div class="config-card">
+      <h5 class="mb-3"><i class="bi bi-table"></i> Comparison Summary</h5>
+      <div class="table-responsive">
+        <table class="table table-hover table-sm align-middle" id="resultsTable">
+          <thead class="table-dark">
+            <tr>
+              <th>Template</th><th>SSID #</th><th>SSID Name</th><th>Active</th>
+              <th>Settings</th><th>L3 FW</th><th>L7 FW</th>
+              <th>Traf. Shape</th><th>Avail.</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <small class="text-muted">Click any row to inspect detailed differences.</small>
+    </div>
+
+    <!-- ------------------ Detail panel (per-row deep dive) ------------------ -->
+    <!--
+       NOTE: Add a new <li> in #detailTabs and a corresponding tab-pane
+       <div> here when adding a new category. Then populate it inside
+       showDetail().
+    -->
+    <div class="config-card" id="detailPanel" style="display:none;">
+      <h5 id="detailTitle"></h5>
+      <ul class="nav nav-tabs" id="detailTabs">
+        <li class="nav-item"><a class="nav-link active" data-bs-toggle="tab" href="#tab-overview">Overview</a></li>
+        <li class="nav-item"><a class="nav-link" data-bs-toggle="tab" href="#tab-settings">Settings</a></li>
+        <li class="nav-item"><a class="nav-link" data-bs-toggle="tab" href="#tab-l3">L3 Firewall</a></li>
+        <li class="nav-item"><a class="nav-link" data-bs-toggle="tab" href="#tab-l7">L7 Firewall</a></li>
+        <li class="nav-item"><a class="nav-link" data-bs-toggle="tab" href="#tab-ts">Traffic Shaping</a></li>
+        <li class="nav-item"><a class="nav-link" data-bs-toggle="tab" href="#tab-avail">Availability</a></li>
+      </ul>
+      <div class="tab-content pt-3">
+        <div class="tab-pane fade show active" id="tab-overview"></div>
+        <div class="tab-pane fade" id="tab-settings"></div>
+        <div class="tab-pane fade" id="tab-l3"></div>
+        <div class="tab-pane fade" id="tab-l7"></div>
+        <div class="tab-pane fade" id="tab-ts"></div>
+        <div class="tab-pane fade" id="tab-avail"></div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<!-- =================== FIELD EXCLUSION FLOATING BUTTON =================== -->
+<button class="btn btn-warning float-ignore-btn" onclick="toggleIgnorePanel(true)"
+        title="Manage ignored fields">
+  <i class="bi bi-funnel-fill"></i>
+  Ignored fields
+  <span class="badge bg-dark ms-1" id="ignoreCount">0</span>
+</button>
+
+<!-- =================== IGNORE-LIST SIDE PANEL =================== -->
+<aside class="ignore-panel" id="ignorePanel">
+  <header>
+  <div class="d-flex align-items-center gap-2">
+    <strong><i class="bi bi-funnel"></i> Ignored Fields</strong>
+    <small id="ignoreSyncStatus" class="text-light" style="opacity:0.7; font-size:11px; transition:opacity .3s;">
+      <i class="bi bi-cloud"></i> Synced
+    </small>
+  </div>
+  <button class="btn btn-sm btn-light" onclick="toggleIgnorePanel(false)" title="Close">
+    <i class="bi bi-x-lg"></i>
+  </button>
+</header>
+  <div class="body">
+    <p class="small text-muted">
+      Patterns matching these JSON paths will be <strong>skipped</strong> during comparison.
+      Useful to suppress false positives like dashboard-internal IDs.
+    </p>
+
+    <div class="alert alert-info py-2 small mb-3">
+      <strong>Pattern syntax:</strong><br>
+      <code>*</code> = one segment &nbsp;
+      <code>**</code> = any depth &nbsp;
+      <code>[*]</code> = any list index<br>
+      <em>Example:</em> <code>radiusServers[*].id</code>
+    </div>
+
+    <div class="input-group input-group-sm mb-3">
+      <input id="newIgnoreInput" class="form-control"
+             placeholder="e.g. radiusServers[*].id"
+             onkeydown="if(event.key==='Enter') addIgnoreFromInput();">
+      <button class="btn btn-success" onclick="addIgnoreFromInput()">
+        <i class="bi bi-plus-lg"></i> Add
+      </button>
+    </div>
+
+    <div class="mb-2 small text-muted fw-bold">Common presets:</div>
+    <div class="mb-3 d-flex flex-wrap gap-1">
+      <button class="btn btn-sm btn-outline-secondary"
+              onclick="addIgnore('radiusServers[*].id')"
+              title="Ignore RADIUS server dashboard IDs">
+        radiusServers[*].id
+      </button>
+      <button class="btn btn-sm btn-outline-secondary"
+              onclick="addIgnore('radiusAccountingServers[*].id')"
+              title="Ignore RADIUS accounting server dashboard IDs">
+        radiusAccountingServers[*].id
+      </button>
+      <button class="btn btn-sm btn-outline-secondary"
+              onclick="addIgnore('**.id')"
+              title="Ignore any 'id' field at any depth">
+        **.id
+      </button>
+    </div>
+
+    <div class="mb-2 small text-muted fw-bold">Active patterns:</div>
+    <div id="ignoreList"></div>
+  </div>
+  <footer>
+    <button class="btn btn-sm btn-outline-danger" onclick="clearIgnores()">
+      <i class="bi bi-trash"></i> Clear all
+    </button>
+    <button class="btn btn-sm btn-outline-secondary" onclick="exportIgnores()">
+      <i class="bi bi-download"></i> Export
+    </button>
+    <label class="btn btn-sm btn-outline-secondary mb-0">
+      <i class="bi bi-upload"></i> Import
+      <input type="file" hidden accept=".json" onchange="importIgnores(event)">
+    </label>
+    <button class="btn btn-sm btn-primary ms-auto" onclick="rerunWithIgnores()"
+            title="Re-run the comparison with the current ignore list">
+      <i class="bi bi-arrow-clockwise"></i> Re-run
+    </button>
+  </footer>
+</aside>
+
+<!-- Full-page loader used when fetching orgs/templates. -->
+<div class="spinner-overlay" id="loader">
+  <div class="spinner-border text-primary mb-3" style="width:3rem;height:3rem;"></div>
+  <div id="loaderMsg" class="fw-bold">Working...</div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+/* =========================================================================
+   GLOBAL STATE
+   ========================================================================= */
+let currentResult = null;   // last successful comparison result
+let eventSrc = null;        // current EventSource (SSE) for the running job
+
+/* =========================================================================
+   IGNORED-FIELDS MANAGEMENT
+   =========================================================================
+   Patterns are persisted in localStorage so they survive page reloads.
+   They are sent to the backend on every "Run Comparison" call so the
+   server can skip those JSON paths during diff calculation.
+   ========================================================================= */
+/* =========================================================================
+   IGNORED-FIELDS MANAGEMENT  (server-persisted)
+   =========================================================================
+   The list of ignored JSON paths is fetched from /api/ignored-paths on
+   page load, kept in memory for fast access, mirrored to localStorage
+   as a cache, and pushed back to the server on every change.
+   ========================================================================= */
+const IGNORE_STORAGE_KEY = "meraki_compare_ignored_paths";   // local cache only
+let IGNORED = [];
+let _ignoreSyncing = false;   // suppresses re-entrant saves
+
+/** Load from server first; fall back to localStorage cache on failure. */
+async function loadIgnoresFromServer() {
+  try {
+    const res = await fetch('/api/ignored-paths');
+    if (!res.ok) throw new Error('HTTP '+res.status);
+    const data = await res.json();
+    IGNORED = Array.isArray(data.ignored_paths) ? data.ignored_paths : [];
+    // Mirror to localStorage so the UI works offline too.
+    localStorage.setItem(IGNORE_STORAGE_KEY, JSON.stringify(IGNORED));
+  } catch (e) {
+    console.warn('Could not load ignore list from server:', e);
+    try {
+      const cached = JSON.parse(localStorage.getItem(IGNORE_STORAGE_KEY) || '[]');
+      IGNORED = Array.isArray(cached) ? cached : [];
+    } catch { IGNORED = []; }
+  }
+  refreshIgnoreUI();
+}
+
+/** Push current IGNORED list to the server (debounced to avoid spamming). */
+let _saveTimer = null;
+function pushIgnoresToServer() {
+  if (_ignoreSyncing) return;
+  clearTimeout(_saveTimer);
+  _saveTimer = setTimeout(async () => {
+    try {
+      _ignoreSyncing = true;
+      const res = await fetch('/api/ignored-paths', {
+        method: 'PUT',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ignored_paths: IGNORED})
+      });
+      if (!res.ok) throw new Error('HTTP '+res.status);
+      // Update local cache only after successful save.
+      localStorage.setItem(IGNORE_STORAGE_KEY, JSON.stringify(IGNORED));
+      flashSyncIndicator(true);
+    } catch (e) {
+      console.warn('Could not save ignore list to server:', e);
+      flashSyncIndicator(false, e.message);
+    } finally {
+      _ignoreSyncing = false;
+    }
+  }, 250);
+}
+
+function flashSyncIndicator(ok, errMsg) {
+  const el = document.getElementById('ignoreSyncStatus');
+  if (!el) return;
+  if (ok) {
+    el.innerHTML = '<i class="bi bi-cloud-check text-success"></i> Saved on server';
+    el.title = '';
+  } else {
+    el.innerHTML = '<i class="bi bi-cloud-slash text-danger"></i> Save failed (using local cache)';
+    el.title = errMsg || '';
+  }
+  el.style.opacity = 1;
+  setTimeout(() => { el.style.opacity = 0.6; }, 1200);
+}
+
+function refreshIgnoreUI() {
+  document.getElementById('ignoreCount').textContent = IGNORED.length;
+  renderIgnoreList();
+}
+
+function renderIgnoreList() {
+  const c = document.getElementById('ignoreList');
+  if (!c) return;
+  if (!IGNORED.length) {
+    c.innerHTML = '<em class="text-muted small">No fields are currently ignored.</em>';
+    return;
+  }
+  c.innerHTML = IGNORED.map((p, i) => `
+    <div class="ignore-item">
+      <span class="flex-grow-1">${escapeHtml(p)}</span>
+      <button title="Remove" onclick="removeIgnore(${i})"><i class="bi bi-x-circle"></i></button>
+    </div>
+  `).join('');
+}
+
+function addIgnore(pattern) {
+  pattern = (pattern || '').trim();
+  if (!pattern) return;
+  if (IGNORED.includes(pattern)) return;
+  IGNORED.push(pattern);
+  refreshIgnoreUI();
+  pushIgnoresToServer();
+}
+
+function addIgnoreFromInput() {
+  const inp = document.getElementById('newIgnoreInput');
+  addIgnore(inp.value);
+  inp.value = '';
+}
+
+function removeIgnore(idx) {
+  IGNORED.splice(idx, 1);
+  refreshIgnoreUI();
+  pushIgnoresToServer();
+}
+
+async function clearIgnores() {
+  if (!IGNORED.length) return;
+  if (!confirm("Clear all ignored fields (server-side too)?")) return;
+  IGNORED = [];
+  refreshIgnoreUI();
+  pushIgnoresToServer();
+}
+
+function toggleIgnorePanel(open) {
+  document.getElementById('ignorePanel').classList.toggle('open', open);
+  if (open) renderIgnoreList();
+}
+
+function exportIgnores() {
+  const blob = new Blob([JSON.stringify(IGNORED, null, 2)], {type: 'application/json'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'meraki_ignored_paths.json';
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+function importIgnores(event) {
+  const f = event.target.files[0];
+  if (!f) return;
+  const reader = new FileReader();
+  reader.onload = e => {
+    try {
+      const data = JSON.parse(e.target.result);
+      if (!Array.isArray(data)) throw new Error("File must contain a JSON array of strings.");
+      IGNORED = data.map(String).filter(Boolean);
+      refreshIgnoreUI();
+      pushIgnoresToServer();
+      alert(`Imported ${IGNORED.length} pattern(s). Saved on server.`);
+    } catch (err) {
+      alert("Invalid file: " + err.message);
+    }
+  };
+  reader.readAsText(f);
+  event.target.value = '';
+}
+
+function rerunWithIgnores() {
+  toggleIgnorePanel(false);
+  document.getElementById('runBtn').click();
+}
+
+/** Path-matching helpers used by the diff renderer (unchanged). */
+function pathMatchesIgnore(path) {
+  for (const pattern of IGNORED) {
+    if (matchesPattern(path, pattern)) return true;
+  }
+  return false;
+}
+function matchesPattern(path, pattern) {
+  let regex = '', i = 0;
+  while (i < pattern.length) {
+    const ch = pattern[i];
+    if (pattern.substr(i, 3) === '[*]') { regex += '\\[\\d+\\]'; i += 3; continue; }
+    if (pattern.substr(i, 2) === '**')  { regex += '.*';        i += 2; continue; }
+    if (ch === '*')                     { regex += '[^.\\[\\]]+'; i += 1; continue; }
+    regex += ch.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+    i += 1;
+  }
+  try { return new RegExp('^' + regex + '$').test(path); }
+  catch { return false; }
+}
+
+/* Load from server on page startup */
+loadIgnoresFromServer();
+
+/* =========================================================================
+   SMALL HELPERS
+   ========================================================================= */
+function setStatus(msg) { document.getElementById('statusBar').textContent = msg; }
+function showLoader(m)  { document.getElementById('loaderMsg').textContent = m;
+                          document.getElementById('loader').classList.add('show'); }
+function hideLoader()   { document.getElementById('loader').classList.remove('show'); }
+
+/* Escape HTML to safely inject user/API-provided text into the DOM. */
+function escapeHtml(s) {
+  return (s===undefined||s===null?'':String(s)).replace(/[&<>"']/g, m =>
+    ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+}
+
+/* =========================================================================
+   INITIAL DATA: organizations / templates
+   ========================================================================= */
+
+async function loadOrgs() {
+  showLoader('Loading organizations...');
+  try {
+    const data = await (await fetch('/api/organizations')).json();
+    const sel = document.getElementById('orgSelect');
+    sel.innerHTML = '<option value="">-- Select organization --</option>';
+    data.forEach(o => sel.innerHTML += `<option value="${o.id}">${escapeHtml(o.name)}</option>`);
+    setStatus(`Loaded ${data.length} organizations.`);
+  } catch (e) { alert('Error: '+e); }
+  finally { hideLoader(); }
+}
+
+document.getElementById('orgSelect').addEventListener('change', async (e) => {
+  const orgId = e.target.value;
+  const tplSel = document.getElementById('tplSelect');
+  document.getElementById('runBtn').disabled = true;
+  if (!orgId) {
+    tplSel.disabled = true;
+    tplSel.innerHTML = '<option value="">Select an organization first</option>';
+    return;
+  }
+  showLoader('Loading wireless templates...');
+  try {
+    const data = await (await fetch('/api/templates/'+orgId)).json();
+    tplSel.innerHTML = '<option value="">-- Select main template --</option>';
+    data.forEach(t => tplSel.innerHTML += `<option value="${t.id}">${escapeHtml(t.name)}</option>`);
+    tplSel.disabled = false;
+    setStatus(`Loaded ${data.length} wireless templates.`);
+  } catch (e) { alert('Error: '+e); }
+  finally { hideLoader(); }
+});
+
+document.getElementById('tplSelect').addEventListener('change', (e) => {
+  document.getElementById('runBtn').disabled = !e.target.value;
+});
+
+/* =========================================================================
+   RUN COMPARISON  (SSE-driven progress)
+   ========================================================================= */
+
+document.getElementById('runBtn').addEventListener('click', async () => {
+  const orgId  = document.getElementById('orgSelect').value;
+  const mainId = document.getElementById('tplSelect').value;
+
+  // Reset UI: hide previous results, show progress card.
+  document.getElementById('resultsPanel').style.display = 'none';
+  document.getElementById('progressPanel').style.display = 'block';
+  setProgress(0, 0, 'Starting...');
+  document.getElementById('currentItem').textContent = '';
+  setStatus('Starting comparison...');
+  document.getElementById('progressBar').classList.add('progress-bar-animated');
+  document.getElementById('progressBar').classList.replace('bg-success','bg-info');
+
+  try {
+    // 1) Ask the backend to start a job; we receive a job_id back.
+    //    We pass the current ignored_paths list so the backend can skip
+    //    those JSON paths during the comparison.
+    const resp = await fetch('/api/compare/start', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({
+        org_id: orgId,
+        main_template_id: mainId,
+        ignored_paths: IGNORED
+      })
+    });
+    const startResp = await resp.json();
+    if (startResp.error) { alert('Error: '+startResp.error); return; }
+    const job_id = startResp.job_id;
+
+    // 2) Open an SSE stream and react to each event type emitted by the worker.
+    if (eventSrc) eventSrc.close();
+    eventSrc = new EventSource('/api/compare/stream/'+job_id);
+
+    eventSrc.addEventListener('init', (ev) => {
+      const d = JSON.parse(ev.data);
+      setProgress(0, d.total, `Comparing against ${d.total} templates...`);
+    });
+    eventSrc.addEventListener('status', (ev) => {
+      const d = JSON.parse(ev.data);
+      document.getElementById('progressLabel').textContent = d.message;
+    });
+    eventSrc.addEventListener('progress', (ev) => {
+      const d = JSON.parse(ev.data);
+      setProgress(d.current, d.total, `Processing template ${d.current} of ${d.total}`);
+      document.getElementById('currentItem').textContent = `Currently scanning: ${d.template_name}`;
+    });
+    eventSrc.addEventListener('done', async () => {
+      eventSrc.close();
+      const result = await (await fetch('/api/compare/result/'+job_id)).json();
+      currentResult = result;
+      document.getElementById('progressBar').classList.remove('progress-bar-animated');
+      document.getElementById('progressBar').classList.replace('bg-info','bg-success');
+      document.getElementById('progressLabel').innerHTML =
+        '<i class="bi bi-check-circle-fill text-success"></i> Comparison complete.';
+      const ignoredNote = (result.ignored_paths && result.ignored_paths.length)
+        ? ` (${result.ignored_paths.length} field pattern(s) ignored)` : '';
+      setStatus(`✅ Compared ${result.comparisons.length} templates${ignoredNote}.`);
+      document.getElementById('resultsPanel').style.display = 'block';
+      renderResults();
+    });
+    eventSrc.addEventListener('error', (ev) => {
+      try { const d = JSON.parse(ev.data || '{}'); if (d.message) alert('Error: '+d.message); } catch {}
+    });
+  } catch (e) { alert('Error: '+e); }
+});
+
+function setProgress(current, total, label) {
+  const pct = total ? Math.round((current/total)*100) : 0;
+  const bar = document.getElementById('progressBar');
+  bar.style.width = pct + '%';
+  bar.textContent = pct + '%';
+  document.getElementById('progressLabel').textContent = label;
+  document.getElementById('progressCount').textContent = `${current} / ${total}`;
+}
+
+/* =========================================================================
+   FILTERS  (re-render the summary table on any change)
+   ========================================================================= */
+['searchInput','hideInactiveMatch','onlyDiffs','hideMissing'].forEach(id => {
+  document.getElementById(id).addEventListener('input', renderResults);
+  document.getElementById(id).addEventListener('change', renderResults);
+});
+
+/* =========================================================================
+   SUMMARY TABLE RENDERING
+   ========================================================================= */
+
+/**
+ * Total number of differences in a report (across all categories).
+ * NOTE: Add new diff arrays here when you add a new category.
+ */
+function diffCount(r) {
+  return r.settings_diffs.length
+       + r.l3_firewall_diffs.length
+       + r.l7_firewall_diffs.length
+       + r.traffic_shaping_diffs.length
+       + r.availability_diffs.length;
+}
+
+/** CSS class for a row in the summary table based on its overall status. */
+function rowClass(r) {
+  if (r.active_status === 'MISSING IN OTHER' || r.active_status.startsWith('NO MATCH')) return 'row-diff';
+  if (diffCount(r) > 0) return 'row-partial';
+  return 'row-match';
+}
+
+/** Visual badge shown in the "Active" column. */
+function activeBadge(r) {
+  if (r.active_status === 'MISSING IN OTHER') return '<span class="badge badge-diff">MISSING</span>';
+  if (r.active_status.startsWith('NO MATCH')) return `<span class="badge badge-diff">${escapeHtml(r.active_status)}</span>`;
+  if (r.main_active) return '<span class="badge badge-match">Active (match)</span>';
+  return '<span class="badge bg-secondary">Inactive (match)</span>';
+}
+
+/** Cell badge: "MATCH" or count of differences. */
+function cellBadge(diffs) {
+  return diffs.length
+    ? `<span class="badge badge-diff">${diffs.length}</span>`
+    : '<span class="badge badge-match">MATCH</span>';
+}
+
+/**
+ * Build the summary table from the latest comparison result.
+ * Applies the four user filters and updates the live counters.
+ */
+function renderResults() {
+  if (!currentResult) return;
+
+  const search            = document.getElementById('searchInput').value.toLowerCase();
+  const hideInactiveMatch = document.getElementById('hideInactiveMatch').checked;
+  const onlyDiffs         = document.getElementById('onlyDiffs').checked;
+  const hideMissing       = document.getElementById('hideMissing').checked;
+
+  const tbody = document.querySelector('#resultsTable tbody');
+  tbody.innerHTML = '';
+  let total=0, matches=0, partial=0, mismatches=0, hidden=0;
+
+  currentResult.comparisons.forEach((comp, ci) => {
+    comp.reports.forEach((r, ri) => {
+      total++;
+
+      // ---- Apply filters ----
+      if (hideInactiveMatch && r.main_active === false && r.other_active === false) { hidden++; return; }
+      if (hideMissing && r.active_status === 'MISSING IN OTHER') { hidden++; return; }
+      const hasDiffs = diffCount(r) > 0
+                    || r.active_status.startsWith('NO MATCH')
+                    || r.active_status === 'MISSING IN OTHER';
+      if (onlyDiffs && !hasDiffs) { hidden++; return; }
+      const text = `${comp.other_template.name} ${r.ssid_number} ${r.ssid_name||''}`.toLowerCase();
+      if (search && !text.includes(search)) { hidden++; return; }
+
+      // ---- Stats counters ----
+      const cls = rowClass(r);
+      if (cls==='row-match') matches++; else if (cls==='row-partial') partial++; else mismatches++;
+
+      // ---- Build row ----
+      // NOTE: Append a new <td> here for new categories.
+      const tr = document.createElement('tr');
+      tr.className = `${cls} row-clickable`;
+      tr.innerHTML = `
+        <td><strong>${escapeHtml(comp.other_template.name)}</strong></td>
+        <td>${r.ssid_number}</td>
+        <td>${escapeHtml(r.ssid_name||'')}</td>
+        <td>${activeBadge(r)}</td>
+        <td>${cellBadge(r.settings_diffs)}</td>
+        <td>${cellBadge(r.l3_firewall_diffs)}</td>
+        <td>${cellBadge(r.l7_firewall_diffs)}</td>
+        <td>${cellBadge(r.traffic_shaping_diffs)}</td>
+        <td>${cellBadge(r.availability_diffs)}</td>
+      `;
+      tr.addEventListener('click', () => showDetail(ci, ri));
+      tbody.appendChild(tr);
+    });
+  });
+
+  // ---- Update live counters ----
+  const ignoredBadge = (currentResult.ignored_paths && currentResult.ignored_paths.length)
+    ? `<span class="stat-pill text-info"><strong>Ignored patterns:</strong> ${currentResult.ignored_paths.length}</span>`
+    : '';
+  document.getElementById('statsRow').innerHTML = `
+    <span class="stat-pill"><strong>Total rows:</strong> ${total}</span>
+    <span class="stat-pill text-success"><strong>Match:</strong> ${matches}</span>
+    <span class="stat-pill text-warning"><strong>Partial:</strong> ${partial}</span>
+    <span class="stat-pill text-danger"><strong>Mismatch:</strong> ${mismatches}</span>
+    <span class="stat-pill text-muted"><strong>Hidden:</strong> ${hidden}</span>
+    ${ignoredBadge}
+  `;
+}
+
+/* =========================================================================
+   ROW-LEVEL DIFF HIGHLIGHTING (lists of objects)
+   =========================================================================
+   The detail panel renders each diff. When the diff value is a list of
+   objects (e.g. firewall rules), we render a unified diff table where:
+     - rows added in OTHER are green
+     - rows removed (in MAIN only) are red
+     - modified rows are yellow with the changed cells highlighted in orange
+     - unchanged rows can be toggled visible
+     - cells matching ignored patterns are shown grey + italic
+   Otherwise (scalar / dict diff) we fall back to side-by-side cards.
+   ========================================================================= */
+
+const IDENTITY_KEY_CANDIDATES = ['name', 'id', 'comment', 'policy', 'destination', 'definition'];
+
+function pickIdentityKey(list1, list2) {
+  const sample = [...(list1||[]), ...(list2||[])].find(x => x && typeof x==='object');
+  if (!sample) return null;
+  for (const k of IDENTITY_KEY_CANDIDATES) {
+    if (k in sample) return k;
+  }
+  return Object.keys(sample)[0] || null;
+}
+
+function buildRowDiff(list1, list2) {
+  list1 = list1 || [];
+  list2 = list2 || [];
+  const key = pickIdentityKey(list1, list2);
+  const dupCount1 = key ? new Set(list1.map(o => o[key])).size : list1.length;
+  const dupCount2 = key ? new Set(list2.map(o => o[key])).size : list2.length;
+  const useOrderedMode = !key || dupCount1 !== list1.length || dupCount2 !== list2.length;
+
+  const rows = [];
+
+  if (useOrderedMode) {
+    const max = Math.max(list1.length, list2.length);
+    for (let i = 0; i < max; i++) {
+      const m = list1[i], o = list2[i];
+      if (m && !o)      rows.push({ status:'removed',  main:m, other:null, changedKeys:[], indexLabel:`#${i+1}` });
+      else if (!m && o) rows.push({ status:'added',    main:null, other:o, changedKeys:[], indexLabel:`#${i+1}` });
+      else {
+        const changed = changedKeysBetween(m, o);
+        rows.push({ status: changed.length ? 'modified' : 'unchanged',
+                    main:m, other:o, changedKeys:changed, indexLabel:`#${i+1}` });
+      }
+    }
+  } else {
+    const map1 = new Map(list1.map(o => [o[key], o]));
+    const map2 = new Map(list2.map(o => [o[key], o]));
+    [...new Set([...map1.keys(), ...map2.keys()])].forEach(k => {
+      const m = map1.get(k), o = map2.get(k);
+      if (m && !o)      rows.push({ status:'removed',  main:m, other:null, changedKeys:[], indexLabel:String(k) });
+      else if (!m && o) rows.push({ status:'added',    main:null, other:o, changedKeys:[], indexLabel:String(k) });
+      else {
+        const changed = changedKeysBetween(m, o);
+        rows.push({ status: changed.length ? 'modified' : 'unchanged',
+                    main:m, other:o, changedKeys:changed, indexLabel:String(k) });
+      }
+    });
+  }
+  return { rows, key, useOrderedMode };
+}
+
+function changedKeysBetween(a, b) {
+  const keys = new Set([...Object.keys(a||{}), ...Object.keys(b||{})]);
+  const changed = [];
+  keys.forEach(k => {
+    if (JSON.stringify(a?.[k]) !== JSON.stringify(b?.[k])) changed.push(k);
+  });
+  return changed;
+}
+
+function fmtCellValue(v) {
+  // The backend may replace ignored values with the literal string "<ignored>".
+  if (v === '<ignored>') return { html:'<em class="text-muted">&lt;ignored&gt;</em>', empty:false, ignored:true };
+  if (v === undefined) return { html:'<span class="cell-empty">—</span>', empty:true };
+  if (v === null)      return { html:'<span class="cell-empty">null</span>', empty:false };
+  if (typeof v === 'object') return { html:`<code>${escapeHtml(JSON.stringify(v))}</code>`, empty:false };
+  if (typeof v === 'boolean') return { html: v ? '✅' : '❌', empty:false };
+  return { html: escapeHtml(String(v)), empty:false };
+}
+
+function renderUnifiedDiffTable(list1, list2, idSuffix, basePath='') {
+  const { rows, key, useOrderedMode } = buildRowDiff(list1, list2);
+  if (!rows.length) return '<em class="text-muted">— both lists empty —</em>';
+
+  const allCols = new Set();
+  rows.forEach(r => {
+    if (r.main)  Object.keys(r.main).forEach(k => allCols.add(k));
+    if (r.other) Object.keys(r.other).forEach(k => allCols.add(k));
+  });
+  const columns = [...allCols];
+
+  const counts = { added:0, removed:0, modified:0, unchanged:0 };
+  rows.forEach(r => counts[r.status]++);
+
+  const showUnchangedId = `unch-${idSuffix}`;
+  const tableId = `tbl-${idSuffix}`;
+
+  const header = `
+    <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+      <div>
+        <span class="legend-pill legend-added">+ ${counts.added} added</span>
+        <span class="legend-pill legend-removed">− ${counts.removed} removed</span>
+        <span class="legend-pill legend-modified">~ ${counts.modified} modified</span>
+        <span class="legend-pill legend-unchanged">= ${counts.unchanged} unchanged</span>
+      </div>
+      <div class="small text-muted">
+        ${useOrderedMode
+            ? '<i class="bi bi-list-ol"></i> Ordered diff (by index)'
+            : `<i class="bi bi-key"></i> Keyed diff (by <code>${escapeHtml(key)}</code>)`}
+        ${counts.unchanged > 0 ? `
+          <div class="form-check form-check-inline ms-2">
+            <input class="form-check-input" type="checkbox" id="${showUnchangedId}">
+            <label class="form-check-label small" for="${showUnchangedId}">Show unchanged</label>
+          </div>` : ''}
+      </div>
+    </div>`;
+
+  let body = `<div class="table-responsive"><table class="table diff-table mb-0" id="${tableId}">
+    <thead><tr>
+      <th class="col-status">Status</th>
+      <th class="col-side">Side</th>
+      <th>${useOrderedMode ? 'Index' : escapeHtml(key||'Key')}</th>
+      ${columns.map(c => `<th>${escapeHtml(c)}</th>`).join('')}
+    </tr></thead><tbody>`;
+
+  rows.forEach((r, rowIdx) => {
+    const status = r.status;
+    const statusBadge = {
+      added:    '<span class="legend-pill legend-added">+ added</span>',
+      removed:  '<span class="legend-pill legend-removed">− removed</span>',
+      modified: '<span class="legend-pill legend-modified">~ modified</span>',
+      unchanged:'<span class="legend-pill legend-unchanged">= unchanged</span>'
+    }[status];
+
+    const renderRow = (sideObj, sideLabel) => {
+      if (!sideObj) {
+        return `<tr class="r-${status}" data-status="${status}">
+          <td class="col-status">${statusBadge}</td>
+          <td class="col-side">${sideLabel}</td>
+          <td><em class="text-muted">—</em></td>
+          ${columns.map(()=>'<td class="cell-empty">—</td>').join('')}
+        </tr>`;
+      }
+      return `<tr class="r-${status}" data-status="${status}">
+        <td class="col-status">${statusBadge}</td>
+        <td class="col-side">${sideLabel}</td>
+        <td><strong>${escapeHtml(r.indexLabel)}</strong></td>
+        ${columns.map(c => {
+          const v = fmtCellValue(sideObj[c]);
+          // Detect cells matching an ignore pattern (live UI hint, even if
+          // the backend didn't replace the value).
+          const cellPath = basePath
+            ? `${basePath}[${rowIdx}].${c}`
+            : `[${rowIdx}].${c}`;
+          const matchesIgnore = pathMatchesIgnore(cellPath);
+          const isChanged = r.status === 'modified' && r.changedKeys.includes(c) && !v.ignored && !matchesIgnore;
+          const classes = [];
+          if (isChanged) classes.push('cell-changed');
+          if (v.empty) classes.push('cell-empty');
+          if (v.ignored || matchesIgnore) classes.push('cell-ignored');
+          return `<td class="${classes.join(' ')}">${v.html}</td>`;
+        }).join('')}
+      </tr>`;
+    };
+
+    if (status === 'added') {
+      body += renderRow(r.other, '<span class="text-success">OTHER</span>');
+    } else if (status === 'removed') {
+      body += renderRow(r.main, '<span class="text-primary">MAIN</span>');
+    } else {
+      body += renderRow(r.main,  '<span class="text-primary">MAIN</span>');
+      body += renderRow(r.other, '<span class="text-danger">OTHER</span>');
+    }
+  });
+
+  body += '</tbody></table></div>';
+
+  const rawId = 'raw-'+idSuffix;
+  const raw = `
+    <div class="text-end mt-2">
+      <button class="btn btn-sm btn-outline-dark" type="button"
+              data-bs-toggle="collapse" data-bs-target="#${rawId}">
+        <i class="bi bi-code-slash"></i> View raw JSON
+      </button>
+    </div>
+    <div class="collapse mt-2" id="${rawId}">
+      <div class="row g-2">
+        <div class="col-md-6"><div class="diff-label">MAIN (raw)</div>
+          <div class="json-block">${escapeHtml(JSON.stringify(list1, null, 2))}</div></div>
+        <div class="col-md-6"><div class="diff-label">OTHER (raw)</div>
+          <div class="json-block">${escapeHtml(JSON.stringify(list2, null, 2))}</div></div>
+      </div>
+    </div>`;
+
+  setTimeout(() => {
+    const cb = document.getElementById(showUnchangedId);
+    if (cb) {
+      const apply = () => {
+        document.querySelectorAll(`#${tableId} tr[data-status="unchanged"]`).forEach(tr => {
+          tr.style.display = cb.checked ? '' : 'none';
+        });
+      };
+      cb.addEventListener('change', apply);
+      apply();
+    }
+  }, 0);
+
+  return header + body + raw;
+}
+
+/* =========================================================================
+   SCALAR / NON-LIST DIFF RENDERING  (side-by-side cards)
+   ========================================================================= */
+
+function valueLabel(v) {
+  if (v === '<ignored>') return '<em class="text-muted">&lt;ignored&gt;</em>';
+  if (v === null || v === undefined) return '<em class="text-muted">— empty —</em>';
+  if (Array.isArray(v) && v.length === 0) return '<em class="text-muted">— empty list —</em>';
+  if (typeof v === 'object' && Object.keys(v).length === 0) return '<em class="text-muted">— empty object —</em>';
+  return null;
+}
+
+function renderScalarSideBySide(v1, v2) {
+  const fmt = (v) => {
+    const lbl = valueLabel(v);
+    if (lbl) return lbl;
+    if (typeof v === 'object') return `<div class="json-block">${escapeHtml(JSON.stringify(v, null, 2))}</div>`;
+    return `<code>${escapeHtml(String(v))}</code>`;
+  };
+  return `
+    <div class="row g-2">
+      <div class="col-md-6"><div class="diff-side main">
+        <div class="diff-label"><i class="bi bi-bookmark-star"></i> MAIN</div>${fmt(v1)}
+      </div></div>
+      <div class="col-md-6"><div class="diff-side other">
+        <div class="diff-label"><i class="bi bi-bookmark"></i> OTHER</div>${fmt(v2)}
+      </div></div>
+    </div>`;
+}
+
+function isListOfObjects(v) {
+  return Array.isArray(v) && v.length > 0 && v.every(x => x && typeof x === 'object' && !Array.isArray(x));
+}
+
+/**
+ * Render a single diff card. Decides automatically between:
+ *   - Unified row diff (lists of objects)
+ *   - Bullet-list side-by-side (primitive lists)
+ *   - Scalar side-by-side (everything else)
+ *
+ * NEW: An "Ignore this field" button is added to every diff header so
+ *      users can suppress false positives with one click.
+ */
+function renderDiff(path, v1, v2, idx) {
+  const bothLists = Array.isArray(v1) || Array.isArray(v2);
+  const eitherIsListOfObjects = isListOfObjects(v1) || isListOfObjects(v2)
+                                || (Array.isArray(v1) && v1.length===0 && isListOfObjects(v2))
+                                || (Array.isArray(v2) && v2.length===0 && isListOfObjects(v1));
+
+  let body;
+  if (bothLists && eitherIsListOfObjects) {
+    body = renderUnifiedDiffTable(v1 || [], v2 || [], idx, path);
+  } else if (bothLists) {
+    const fmt = (l) => !l || !l.length
+        ? '<em class="text-muted">— empty —</em>'
+        : '<ul class="mb-0 small">' + l.map(x => `<li><code>${escapeHtml(String(x))}</code></li>`).join('') + '</ul>';
+    body = `<div class="row g-2">
+      <div class="col-md-6"><div class="diff-side main"><div class="diff-label">MAIN</div>${fmt(v1)}</div></div>
+      <div class="col-md-6"><div class="diff-side other"><div class="diff-label">OTHER</div>${fmt(v2)}</div></div>
+    </div>`;
+  } else {
+    body = renderScalarSideBySide(v1, v2);
+  }
+
+  // Suggest a "smart" ignore pattern: replace numeric list indices with [*]
+  // so adding a single rule's id propagates to all items in that list.
+  const suggestedPattern = path.replace(/\[\d+\]/g, '[*]');
+
+  return `
+    <div class="diff-card">
+      <div class="diff-header">
+        <span>
+          <i class="bi bi-arrow-left-right text-primary"></i>
+          <span class="path-display">${escapeHtml(path)}</span>
+        </span>
+        <span class="d-flex align-items-center gap-2">
+          <button class="btn-ignore-field"
+                  title="Add this path to the ignore list (uses [*] for list indices so it covers all items)"
+                  onclick="addIgnore('${escapeHtml(suggestedPattern).replace(/'/g,'&#39;')}'); toggleIgnorePanel(true);">
+            <i class="bi bi-funnel"></i> Ignore
+          </button>
+          <span class="badge bg-light text-dark">${bothLists ? 'list' : (typeof v1)}</span>
+        </span>
+      </div>
+      <div class="diff-body">${body}</div>
+    </div>`;
+}
+
+function formatDiffs(diffs, prefix='') {
+  if (!diffs.length) return '<div class="alert alert-success mb-0">✅ MATCH — No differences found.</div>';
+  const legend = `
+    <div class="mb-3 small">
+      <span class="legend-pill legend-added">+ Added</span>
+      <span class="legend-pill legend-removed">− Removed</span>
+      <span class="legend-pill legend-modified">~ Modified</span>
+      <span class="legend-pill legend-unchanged">= Unchanged</span>
+      <span class="legend-pill legend-ignored">⊘ Ignored</span>
+      <span class="ms-2 text-muted"><i class="bi bi-info-circle"></i>
+        Yellow cells highlight changed fields. Click <strong>Ignore</strong>
+        next to any path to mute it. ${diffs.length} difference(s) found.</span>
+    </div>`;
+  return legend + diffs.map((d, i) => renderDiff(d[0], d[1], d[2], `${prefix}-${i}`)).join('');
+}
+
+/* =========================================================================
+   DETAIL PANEL  (per-row deep dive)
+   ========================================================================= */
+function showDetail(ci, ri) {
+  const comp = currentResult.comparisons[ci];
+  const r = comp.reports[ri];
+  document.getElementById('detailPanel').style.display = 'block';
+  document.getElementById('detailTitle').innerHTML =
+    `<i class="bi bi-zoom-in"></i> ${escapeHtml(comp.other_template.name)} — SSID ${r.ssid_number} (${escapeHtml(r.ssid_name||'')})`;
+
+  document.getElementById('tab-overview').innerHTML = `
+    <table class="table table-sm">
+      <tr><th>Main Template</th><td>${escapeHtml(currentResult.main_template.name)}</td></tr>
+      <tr><th>Other Template</th><td>${escapeHtml(comp.other_template.name)}</td></tr>
+      <tr><th>Active Status</th><td>${escapeHtml(r.active_status)}</td></tr>
+      <tr><th>Main Active</th><td>${r.main_active}</td></tr>
+      <tr><th>Other Active</th><td>${r.other_active}</td></tr>
+      <tr><th>Settings diffs</th><td>${r.settings_diffs.length}</td></tr>
+      <tr><th>L3 FW diffs</th><td>${r.l3_firewall_diffs.length}</td></tr>
+      <tr><th>L7 FW diffs</th><td>${r.l7_firewall_diffs.length}</td></tr>
+      <tr><th>Traffic Shaping diffs</th><td>${r.traffic_shaping_diffs.length}</td></tr>
+      <tr><th>Availability diffs</th><td>${r.availability_diffs.length}</td></tr>
+      ${(currentResult.ignored_paths && currentResult.ignored_paths.length)
+        ? `<tr><th>Ignored patterns</th><td>${currentResult.ignored_paths.length}
+              <small class="text-muted">(see floating button)</small></td></tr>`
+        : ''}
+    </table>`;
+
+  document.getElementById('tab-settings').innerHTML = formatDiffs(r.settings_diffs, 'set');
+  document.getElementById('tab-l3').innerHTML       = formatDiffs(r.l3_firewall_diffs, 'l3');
+  document.getElementById('tab-l7').innerHTML       = formatDiffs(r.l7_firewall_diffs, 'l7');
+  document.getElementById('tab-ts').innerHTML       = formatDiffs(r.traffic_shaping_diffs, 'ts');
+  document.getElementById('tab-avail').innerHTML    = formatDiffs(r.availability_diffs, 'av');
+
+  document.getElementById('detailPanel').scrollIntoView({behavior:'smooth'});
+}
+
+function exportData(fmt) { window.location = '/api/export/'+fmt; }
+
+/* =========================================================================
+   STARTUP
+   ========================================================================= */
+loadOrgs();
+</script>
+</body>
+</html>

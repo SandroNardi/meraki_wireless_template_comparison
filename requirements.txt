@@ -1,0 +1,9 @@
+# Meraki Template Comparator - Python dependencies
+# ------------------------------------------------
+# Install with:  pip install -r requirements.txt
+
+# Web framework powering the backend (HTTP routes + Server-Sent Events)
+Flask==3.0.0
+
+# Official Cisco Meraki Dashboard API SDK
+meraki==1.45.0

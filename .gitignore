@@ -1,0 +1,182 @@
+# =========================================================================
+# Meraki Template Comparator - .gitignore
+# =========================================================================
+
+# -------------------------------------------------------------------------
+# Secrets & local configuration  (NEVER commit these!)
+# -------------------------------------------------------------------------
+.env
+.env.*
+*.env
+secrets.json
+config.local.*
+*.key
+*.pem
+.secrets.baseline
+
+# -------------------------------------------------------------------------
+# Python
+# -------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Distribution / packaging
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# PyInstaller
+*.manifest
+*.spec
+
+# Installer logs
+pip-log.txt
+pip-delete-this-directory.txt
+
+# Unit test / coverage reports
+htmlcov/
+.tox/
+.nox/
+.coverage
+.coverage.*
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+*.py,cover
+.hypothesis/
+.pytest_cache/
+
+# -------------------------------------------------------------------------
+# Virtual environments
+# -------------------------------------------------------------------------
+.venv/
+venv/
+ENV/
+env/
+.env/
+env.bak/
+venv.bak/
+
+# -------------------------------------------------------------------------
+# Flask
+# -------------------------------------------------------------------------
+instance/
+.webassets-cache
+*.sqlite
+*.sqlite3
+*.db
+
+# -------------------------------------------------------------------------
+# Application-specific output
+# -------------------------------------------------------------------------
+# Generated comparison exports (CSV/JSON saved locally for testing)
+meraki_compare_*.csv
+meraki_compare_*.json
+exports/
+output/
+logs/
+*.log
+
+# -------------------------------------------------------------------------
+# IDEs & editors
+# -------------------------------------------------------------------------
+# VS Code
+.vscode/
+*.code-workspace
+
+# PyCharm / IntelliJ
+.idea/
+*.iml
+*.iws
+*.ipr
+
+# Sublime Text
+*.sublime-project
+*.sublime-workspace
+
+# Vim / Emacs
+*.swp
+*.swo
+*~
+.\#*
+\#*\#
+
+# Spyder
+.spyderproject
+.spyproject
+
+# Rope
+.ropeproject
+
+# -------------------------------------------------------------------------
+# Operating system files
+# -------------------------------------------------------------------------
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon
+._*
+.DocumentRevisions-V100
+.fseventsd
+.Spotlight-V100
+.TemporaryItems
+.Trashes
+.VolumeIcon.icns
+.com.apple.timemachine.donotpresent
+
+# Windows
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+Desktop.ini
+$RECYCLE.BIN/
+*.lnk
+
+# Linux
+.directory
+.Trash-*
+.nfs*
+
+# -------------------------------------------------------------------------
+# Jupyter / notebooks (in case you experiment)
+# -------------------------------------------------------------------------
+.ipynb_checkpoints
+*.ipynb
+
+# -------------------------------------------------------------------------
+# Type checkers
+# -------------------------------------------------------------------------
+.mypy_cache/
+.pyre/
+.pytype/
+.dmypy.json
+dmypy.json
+
+# -------------------------------------------------------------------------
+# Misc
+# -------------------------------------------------------------------------
+*.bak
+*.tmp
+*.temp
+*.orig
+.cache/
+node_modules/
