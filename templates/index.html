@@ -144,6 +144,25 @@
     cursor:pointer; font-size:11px; padding:2px 8px; border-radius:4px;
     font-weight:600; white-space:nowrap;
   }
+  .btn-ignore-col {
+    border: none;
+    background: transparent;
+    color: #fd7e14;
+    cursor: pointer;
+    padding: 0 2px;
+    font-size: 12px;
+    line-height: 1;
+    opacity: 0.6;
+    transition: opacity .15s, color .15s;
+  }
+  .btn-ignore-col:hover {
+    opacity: 1;
+    color: #d63384;
+  }
+  .btn-ignore-col .bi-funnel-fill {
+    color: #198754;   /* already-ignored = green */
+    opacity: 1;
+  }
   .btn-ignore-field:hover { background:#ffe69c; color:#664d03; }
   .float-ignore-btn {
     position: fixed; right:20px; bottom:20px; z-index:1030;
@@ -952,7 +971,25 @@ function renderUnifiedDiffTable(list1, list2, idSuffix, basePath='') {
       <th class="col-status">Status</th>
       <th class="col-side">Side</th>
       <th>${useOrderedMode ? 'Index' : escapeHtml(key||'Key')}</th>
-      ${columns.map(c => `<th>${escapeHtml(c)}</th>`).join('')}
+      ${columns.map(c => {
+        // Build a column-wide ignore pattern: <basePath>[*].<column>
+        // If basePath is empty (shouldn't happen for list-of-objects, but just in case)
+        // we fall back to "[*].<column>".
+        const colPattern = (basePath ? `${basePath}[*].${c}` : `[*].${c}`)
+                            .replace(/\[\d+\]/g, '[*]');
+        const safePattern = escapeHtml(colPattern).replace(/'/g, '&#39;');
+        const isAlreadyIgnored = pathMatchesIgnore(`${basePath}[0].${c}`);
+        return `<th>
+          <div class="d-flex align-items-center justify-content-between gap-1">
+            <span>${escapeHtml(c)}</span>
+            <button class="btn-ignore-col"
+                    title="Ignore this column everywhere in this list&#10;Pattern: ${safePattern}"
+                    onclick="event.stopPropagation(); addIgnore('${safePattern}'); toggleIgnorePanel(true);">
+              <i class="bi bi-funnel${isAlreadyIgnored ? '-fill' : ''}"></i>
+            </button>
+          </div>
+        </th>`;
+      }).join('')}
     </tr></thead><tbody>`;
 
   rows.forEach((r, rowIdx) => {
